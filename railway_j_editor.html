@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trass — Засварлагч</title>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;background:#111318;color:#e0e0e0}
+
+/* ── Ribbon ── */
+#ribbon{
+  display:flex;align-items:center;gap:6px;
+  padding:4px 8px;height:30px;
+  background:#1a1d24;border-bottom:1px solid #2e3340;
+  position:sticky;top:0;z-index:100;
+}
+.rb-btn{
+  padding:2px 10px;border:1px solid #3a3f4b;border-radius:3px;
+  background:#23272f;color:#ccc;cursor:pointer;font-size:12px;font-family:inherit;
+}
+.rb-btn:hover{background:#2e3340;color:#fff}
+.rb-btn.green{background:#217346;color:#fff;border-color:#2a9157}
+.rb-btn.green:hover{background:#1a5c38}
+.rb-btn:disabled{background:#1a1d24;color:#555;cursor:default;border-color:#2e3340}
+#statusMsg{font-size:11px;color:#8a9bb5;margin-left:4px}
+#dirtyBadge{font-size:11px;color:#e57373;display:none}
+.sep{width:1px;height:18px;background:#2e3340;margin:0 2px}
+
+/* ── Table ── */
+#wrap{overflow:auto;height:calc(100vh - 30px);padding:8px}
+
+table{border-collapse:collapse;table-layout:fixed;min-width:460px}
+
+/* Header row */
+thead th{
+  background:#1a1d24;border:1px solid #2e3340;
+  padding:4px 8px;font-size:11px;font-weight:700;
+  text-align:center;white-space:nowrap;color:#8a9bb5;
+  position:sticky;top:0;z-index:10;
+}
+thead th.col-label{text-align:left;width:320px}
+thead th.col-base{width:110px}
+thead th.col-j{width:110px;color:#64b5f6}
+thead th.col-t{width:110px;color:#81c784}
+thead th.col-u{width:90px}
+
+/* Body */
+tbody td{border:1px solid #23272f;padding:0}
+td.col-label{
+  background:#16191f;padding:3px 8px;
+  font-weight:400;color:#c8d0dc;
+  white-space:nowrap;font-size:12px;
+}
+td.col-base{background:#1c2028}
+td.col-j{background:#1a2535}
+td.col-t{background:#111318}
+td.dirty-j{background:#1e3a5f!important}
+
+/* Total row */
+tr.total-row td{background:#1a1d24!important;font-weight:700;border-top:2px solid #3a3f4b;color:#e0e0e0}
+
+.cell-span{
+  display:block;padding:3px 8px;
+  text-align:right;min-height:22px;line-height:16px;
+  cursor:cell;color:#c8d0dc;
+}
+.cell-span:hover{background:rgba(100,181,246,.08)}
+.cell-input{
+  width:100%;padding:2px 7px;height:22px;
+  border:2px solid #64b5f6;
+  background:#1a2535;color:#fff;
+  font-size:12px;font-family:inherit;
+  text-align:right;outline:none;
+}
+tr:hover td.col-label{background:#1e222a}
+tr:hover td.col-base{background:#202530}
+tr:hover td.col-j{background:#1e2d42}
+tr.total-row:hover td{background:#1e2230!important}
+</style>
+</head>
+<body>
+
+<div id="ribbon">
+  <button class="rb-btn" onclick="loadAll()">⬇ Татах</button>
+  <div class="sep"></div>
+  <button class="rb-btn green" id="btnSave" onclick="saveData()" disabled>📍 Трасс сонгох</button>
+  <span id="statusMsg">—</span>
+  <span id="dirtyBadge"></span>
+</div>
+
+<div id="wrap">
+  <table id="tbl">
+    <thead>
+      <tr>
+        <th class="col-label"></th>
+        <th class="col-base">Оноо</th>
+        <th class="col-j">Хувь</th>
+        <th class="col-t">Үр дүн</th>
+        <th class="col-u">Үнэлгээ</th>
+      </tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+</div>
+
+<script>
+const SVC='https://services-ap1.arcgis.com/ACqsMOmNLi5wIdIh/arcgis/rest/services/Trass/FeatureServer/0';
+
+// Field groups with Mongolian labels and section grouping
+const SECTIONS=[
+  {
+    title:'Бүс нутгийн / гадаад харилцаа',
+    items:[
+      {label:'Бүс нутгийн эдийн засгийн хамтын ажиллагаа', base:'BUS_HAMT',  j:'BUS_HAMT_J',  t:'BUS_HAMT_T'},
+      {label:'Хөрш орнуудын эдийн засгийн коридорын хөтөлбөр', base:'HORSH_COR', j:'HORSH_COR_',  t:'HORSH_COR1'},
+      {label:'Холбогдох гадаад төмөр зам',                  base:'GAD_HOLB',  j:'GAD_HOLB_J',  t:'GAD_HOLB_T'},
+      {label:'Хилээс бүс нутгийн төмөр зам хүртэлх зай',   base:'HIL_ZAI',   j:'HIL_ZAI_J',   t:'HIL_ZAI_T'},
+      {label:'Холбогдох бүс нутгийн төв / логистикийн зэрэглэл', base:'LOG_TUV', j:'LOG_TUV_J',  t:'LOG_TUV_T'},
+      {label:'Маршрутын дагуух төмөр замын сүлжээний хувь', base:'RAIL_PCT',  j:'RAIL_PCT_J',  t:'RAIL_PCT_T'},
+      {label:'МУ-ын хилийн боомтын зэрэглэл, төлөвлөлт',   base:'HIL_BMT',   j:'HIL_BMT_J',   t:'HIL_BMT_T'},
+      {label:'Хөрш орны боомтын зэрэглэл, төлөвлөлт',      base:'HORSH_BMT', j:'HORSH_BMT_',  t:'HORSH_BMT1'},
+    ]
+  },
+  {
+    title:'Инженер-техникийн нөхцөл',
+    items:[
+      {label:'Төмөр зам тавих газрын тохиромжтой байдал',   base:'GAZ_TOH',   j:'GAZ_TOH_J',   t:'GAZ_TOH_T'},
+      {label:'Цэвдэг',                                       base:'TSEVDEG',   j:'TSEVDEG_J',   t:'TSEVDEG_T'},
+      {label:'Налуу',                                        base:'NALUU',     j:'NALUU_J',     t:'NALUU_T'},
+      {label:'Гүүрний хэрэгцээ',                             base:'GUUR',      j:'GUUR_J',      t:'GUUR_T'},
+    ]
+  },
+  {
+    title:'Нийгэм-эдийн засгийн ач холбогдол',
+    items:[
+      {label:'Татагдах хүн амын тоо',                        base:'HUN_AM',    j:'HUN_AM_J',    t:'HUN_AM_T'},
+      {label:'Дагуух хотын тоо, зэрэглэл',                   base:'HOT_TOO',   j:'HOT_TOO_J',   t:'HOT_TOO_T'},
+      {label:'Орон нутгийн хөгжлийн төвийн тоо',             base:'HOGJ_TUV',  j:'HOGJ_TUV_J',  t:'HOGJ_TUV_T'},
+      {label:'Одоо болон төлөвлөж буй үйлдвэрийн тоо',       base:'UILDVER',   j:'UILDVER_J',   t:'UILDVER_T'},
+      {label:'Дагуух орд газрын мэдээлэл',                   base:'ORD',       j:'ORD_J',       t:'ORD_T'},
+      {label:'Холбогдох хилийн хэрэгцээ',                    base:'HIL_HER',   j:'HIL_HER_J',   t:'HIL_HER_T'},
+      {label:'Эрчим хүчний станц, эх үүсвэр',                base:'ERCH',      j:'ERCH_J',      t:'ERCH_T'},
+    ]
+  },
+  {
+    title:'Ачаа эргэлт / тээврийн эрэлт',
+    items:[
+      {label:'Хилийн боомтын ачаа эргэлт',                   base:'BMT_ACHAA', j:'BMT_ACHAA_',  t:'BMT_ACHAA1'},
+      {label:'Боомтоор нэвтрэх тээврийн хэрэгслийн тоо',     base:'BMT_TEEV',  j:'BMT_TEEV_J',  t:'BMT_TEEV_T'},
+      {label:'Ачаа эргэлт (үүсэх)',                           base:'ACHAA_UU',  j:'ACHAA_UU_J',  t:'ACHAA_UU_T'},
+    ]
+  },
+];
+// Flat array for index-based lookups
+const GROUPS=SECTIONS.flatMap(s=>s.items);
+
+// Default Хувь values (shown before API loads)
+const DEFAULT_J={
+  BUS_HAMT_J:1,   HORSH_COR_:0.8, GAD_HOLB_J:0.7, HIL_ZAI_J:1,
+  LOG_TUV_J:1.6,  RAIL_PCT_J:1.7, HIL_BMT_J:1.5,  HORSH_BMT_:0.2,
+  GAZ_TOH_J:0.5,  TSEVDEG_J:1.2,  NALUU_J:0.2,    GUUR_J:2.3,
+  HUN_AM_J:0.3,   HOT_TOO_J:0.9,  HOGJ_TUV_J:0.5, UILDVER_J:0.5,
+  ORD_J:1,        HIL_HER_J:0.3,  ERCH_J:3,       BMT_ACHAA_:2,
+  BMT_TEEV_J:1.5, ACHAA_UU_J:0.8
+};
+
+// values[fieldName] = value applied to ALL features
+const vals={};
+// Pre-fill defaults so table renders immediately
+GROUPS.forEach(g=>{
+  vals[g.base]=0;
+  vals[g.j]=DEFAULT_J[g.j]??0;
+  vals[g.t]=0; // will be calculated on load
+});
+let features=[]; // raw features from API
+let dirty=new Set(); // field names changed
+
+function $id(id){return document.getElementById(id)}
+function setStatus(m){$id('statusMsg').textContent=m}
+
+function niitStyle(v){
+  const n=parseFloat(v)||0;
+  if(n>=8)   return{bg:'#6aa84f',color:'#fff',label:'Маш сайн'};
+  if(n>=6)   return{bg:'#93c47d',color:'#fff',label:'Сайн'};
+  if(n>=4)   return{bg:'#ffe599',color:'#000',label:'Дунд'};
+  if(n>=2)   return{bg:'#f9cb9c',color:'#000',label:'Муу'};
+  return       {bg:'#e06666',color:'#fff',label:'Маш муу'};
+}
+function applyNiitStyle(td,v){
+  const s=niitStyle(v);
+  td.style.background=s.bg+'88';
+  td.title=s.label;
+  const sp=td.querySelector('span');
+  if(sp)sp.style.color=s.color;
+}
+function applyUnelgee(td,v){
+  const s=niitStyle(v);
+  td.style.background='transparent';
+  td.style.padding='0';
+  const sp=td.querySelector('span')||document.createElement('span');
+  sp.className='cell-span';
+  sp.style.cursor='default';
+  sp.style.color=s.bg+'bb';
+  sp.style.textAlign='center';
+  sp.style.fontWeight='600';
+  sp.textContent=s.label;
+  if(!td.contains(sp)) td.appendChild(sp);
+}
+function fmtNum(v){
+  if(v==null||v==='')return'0';
+  const n=+v;if(isNaN(n))return'0';
+  return n%1===0?String(n):n.toFixed(6).replace(/\.?0+$/,'');
+}
+function updateBadge(){
+  const el=$id('dirtyBadge');
+  if(!dirty.size){el.style.display='none';return}
+  el.style.display='';el.textContent=`(${dirty.size} талбар засагдсан)`;
+}
+
+/* ── Load ── */
+async function loadAll(){
+  setStatus('Татаж байна…');
+  // Collect all needed fields
+  const allFields=['FID'];
+  GROUPS.forEach(g=>{allFields.push(g.base,g.j,g.t)});
+
+  try{
+    const res=await fetch(`${SVC}/query?where=1%3D1&outFields=${allFields.join(',')}&returnGeometry=false&resultRecordCount=2000&f=json`);
+    const js=await res.json();
+    if(js.error)throw new Error(js.error.message);
+    features=js.features.map(f=>({...f.attributes}));
+
+    // Load base (оноо) from API; keep current Хувь; recalc Үр дүн
+    const ref=features[0]||{};
+    GROUPS.forEach(g=>{
+      vals[g.base]=ref[g.base]??0;
+      // Keep DEFAULT_J if API has 0, otherwise use API value
+      const apiJ=ref[g.j]??0;
+      vals[g.j]=apiJ!==0 ? apiJ : (DEFAULT_J[g.j]??0);
+      vals[g.t]=(vals[g.base])*(vals[g.j]);
+    });
+
+    dirty.clear();
+    buildTable();
+    $id('btnSave').disabled=false;
+    setStatus(`${features.length} мөр татагдлаа`);
+    updateBadge();
+  }catch(e){setStatus('Алдаа: '+e.message);console.error(e)}
+}
+
+/* ── Build table ── */
+function buildTable(){
+  const tbody=$id('tbody');
+  tbody.innerHTML='';
+
+  let gi=0;
+  SECTIONS.forEach(sec=>{
+    sec.items.forEach(g=>{
+    const tr=document.createElement('tr');
+
+    // Label
+    const tdL=document.createElement('td');
+    tdL.className='col-label';
+    tdL.textContent=g.label;
+    tr.appendChild(tdL);
+
+    // оноо — read-only
+    const tdBase=document.createElement('td');
+    tdBase.className='col-base';
+    const spBase=document.createElement('span');
+    spBase.className='cell-span';
+    spBase.style.cursor='default';
+    spBase.style.color='#444';
+    spBase.textContent=fmtNum(vals[g.base]);
+    tdBase.appendChild(spBase);
+    tr.appendChild(tdBase);
+
+    // Хувь (_J) — editable
+    const tdJ=document.createElement('td');
+    tdJ.className='col-j'+(dirty.has(g.j)?' dirty-j':'');
+    tdJ.dataset.jGi=gi;
+    const spJ=makeJSpan(g,gi,tdJ);
+    tdJ.appendChild(spJ);
+    tr.appendChild(tdJ);
+
+    // Нийт (_T) — auto-calculated (оноо × Хувь)
+    const tdT=document.createElement('td');
+    tdT.className='col-t';
+    tdT.dataset.tGi=gi;
+    const spT=document.createElement('span');
+    spT.className='cell-span';
+    spT.style.cursor='default';
+    spT.textContent=fmtNum(vals[g.t]);
+    tdT.appendChild(spT);
+    applyNiitStyle(tdT,vals[g.t]);
+    tr.appendChild(tdT);
+
+    // Үнэлгээ — label cell
+    const tdU=document.createElement('td');
+    tdU.dataset.uGi=gi;
+    applyUnelgee(tdU,vals[g.t]);
+    tr.appendChild(tdU);
+
+    tbody.appendChild(tr);
+    gi++;
+    }); // end sec.items.forEach
+  }); // end SECTIONS.forEach
+
+  appendTotalRow(tbody);
+}
+
+function makeJSpan(g,gi,td){
+  const sp=document.createElement('span');
+  sp.className='cell-span';
+  sp.textContent=fmtNum(vals[g.j]);
+  sp.addEventListener('click',()=>startEdit(td,g,gi));
+  return sp;
+}
+
+function appendTotalRow(tbody){
+  const tr=document.createElement('tr');
+  tr.className='total-row';
+  const tdL=document.createElement('td');
+  tdL.className='col-label';
+  tdL.textContent='Нийт';
+  tr.appendChild(tdL);
+
+  // оноо total
+  const tdBase=document.createElement('td');
+  tdBase.className='col-base';
+  tdBase.dataset.totalType='base';
+  const sBase=document.createElement('span');
+  sBase.className='cell-span';sBase.style.cursor='default';
+  sBase.textContent=fmtNum(GROUPS.reduce((s,g)=>s+(parseFloat(vals[g.base])||0),0));
+  tdBase.appendChild(sBase);tr.appendChild(tdBase);
+
+  // Хувь total (empty — sum of хувь doesn't make sense)
+  const tdJ=document.createElement('td');
+  tdJ.className='col-j';tdJ.dataset.totalType='j';
+  const sJ=document.createElement('span');
+  sJ.className='cell-span';sJ.style.cursor='default';sJ.textContent='';
+  tdJ.appendChild(sJ);tr.appendChild(tdJ);
+
+  // Нийт total
+  const tdT=document.createElement('td');
+  tdT.className='col-t';tdT.dataset.totalType='t';
+  const sT=document.createElement('span');
+  sT.className='cell-span';sT.style.cursor='default';
+  sT.textContent=fmtNum(GROUPS.reduce((s,g)=>s+(parseFloat(vals[g.t])||0),0));
+  tdT.appendChild(sT);tr.appendChild(tdT);
+
+  // Үнэлгээ (empty in total row)
+  const tdU=document.createElement('td');
+  tdU.style.background='#f2f2f2';
+  tr.appendChild(tdU);
+
+  tbody.appendChild(tr);
+}
+
+function refreshTotals(){
+  const tdT=document.querySelector('td[data-total-type="t"]');
+  if(tdT){
+    const sp=tdT.querySelector('span');
+    if(sp)sp.textContent=fmtNum(GROUPS.reduce((s,g)=>s+(parseFloat(vals[g.t])||0),0));
+  }
+}
+
+/* ── Edit Хувь → auto-calc Нийт ── */
+function startEdit(td,g,gi){
+  if(td.querySelector('input'))return;
+  const inp=document.createElement('input');
+  inp.type='number';inp.step='any';inp.className='cell-input';
+  inp.value=vals[g.j]??0;
+  td.innerHTML='';td.appendChild(inp);
+  inp.focus();inp.select();
+
+  let done=false;
+  function commit(){
+    if(done)return;done=true;
+    const v=inp.value===''||isNaN(+inp.value)?0:+inp.value;
+    // Update Хувь
+    vals[g.j]=v;
+    dirty.add(g.j);
+    td.classList.add('dirty-j');
+    inp.remove();
+    td.appendChild(makeJSpan(g,gi,td));
+
+    // Auto-calc Нийт = оноо × Хувь
+    const niit=(parseFloat(vals[g.base])||0)*v;
+    vals[g.t]=niit;
+    dirty.add(g.t);
+    const tdT=document.querySelector(`td[data-t-gi="${gi}"]`);
+    if(tdT){const sp=tdT.querySelector('span');if(sp)sp.textContent=fmtNum(niit);applyNiitStyle(tdT,niit);}
+    const tdU=document.querySelector(`td[data-u-gi="${gi}"]`);
+    if(tdU) applyUnelgee(tdU,niit);
+
+    refreshTotals();
+    updateBadge();
+    setStatus(`${g.label}: Хувь=${fmtNum(v)}, Нийт=${fmtNum(niit)}`);
+  }
+  inp.addEventListener('blur',commit);
+  inp.addEventListener('keydown',e=>{
+    if(e.key==='Enter')inp.blur();
+    if(e.key==='Escape'){
+      done=true;td.innerHTML='';td.appendChild(makeJSpan(g,gi,td));
+    }
+  });
+}
+
+/* ── Save ── */
+async function saveData(){
+  if(!dirty.size){setStatus('Өөрчлөлт байхгүй');return}
+  const token='';
+
+  // Build updates: apply vals to ALL features
+  const updates=features.map(f=>{
+    const attrs={FID:f.FID};
+    dirty.forEach(fn=>{attrs[fn]=vals[fn]});
+    return{attributes:attrs};
+  });
+
+  setStatus(`Хадгалж байна… (${features.length} мөр × ${dirty.size} талбар)`);
+  const body=new URLSearchParams({updates:JSON.stringify(updates),f:'json'});
+  if(token)body.append('token',token);
+
+  try{
+    const res=await fetch(`${SVC}/applyEdits`,{method:'POST',body});
+    const js=await res.json();
+    if(js.error)throw new Error(js.error.message);
+    const ok=(js.updateResults||[]).filter(r=>r.success).length;
+    const fail=(js.updateResults||[]).filter(r=>!r.success).length;
+    if(!fail){
+      dirty.clear();
+      document.querySelectorAll('td[data-fn]').forEach(td=>{
+        td.className=td.className.replace(/dirty-\S+/g,'').trim();
+      });
+      setStatus(`✓ ${ok} мөр хадгалагдлаа`);
+    }else{
+      setStatus(`${ok} амжилттай, ${fail} амжилтгүй`);
+      console.warn(js.updateResults.filter(r=>!r.success));
+    }
+    updateBadge();
+  }catch(e){setStatus('Алдаа: '+e.message)}
+}
+
+// Auto-load on page open
+loadAll();
+</script>
+</body>
+</html>
